@@ -3,6 +3,10 @@ import crypto from "node:crypto";
 import jwt from "jsonwebtoken";
 import config from "../config/config.js";
 import sessionModel from "../models/session.model.js";
+import { sendEmail } from "../services/email.services.js";
+import { generateOtp  , getOtpHtml} from "../utils/utils.js";
+import otpModel from "../models/otp.model.js";
+
 
 export async function register(req, res) {
     try {
@@ -34,7 +38,22 @@ export async function register(req, res) {
             email,
             password: hashedPassword
         });
+
+        const otp = generateOtp();
+        const html = getOtpHtml(otp);
+
+        const otpHash = crypto.createHash("sha256").update(otp).digest("hex");
+        await otpModel.create({
+            email,
+            user: user._id,
+            otpHash
+        });
+
+        await sendEmail(email, "OTP verification", `Your OTP code is ${otp}`, html);
         
+
+
+
         const refreshToken = jwt.sign(
             {
                 id: user._id
@@ -78,9 +97,10 @@ export async function register(req, res) {
             message: "User registered successfully",
             user: {
                 username: user.username,
-                email: user.email
+                email: user.email,
+                verified : user.verified
             },
-            accessToken
+        
         });
     } catch (err) {
         if (err?.code === 11000) {
@@ -117,6 +137,14 @@ export async function login(req, res) {
                 message: "Invalid email or password"
             });
         }
+
+        if(!user.verified){
+            return res.status(401).json({
+                message : "Email not verified"
+            })
+        }
+
+
 
         const hashedPassword = crypto.createHash("sha256").update(password).digest("hex");
 
@@ -379,6 +407,65 @@ export async function logoutAll(req, res) {
             });
         }
         console.error("Logout all error:", err.message);
+        return res.status(500).json({
+            message: "Internal server error"
+        });
+    }
+}
+
+
+export async function verifyEmail(req, res) {
+    try {
+        const { otp, email } = req.body || {};
+
+        if (!otp || !email) {
+            return res.status(400).json({
+                message: "Email and OTP are required"
+            });
+        }
+
+        const otpHash = crypto.createHash("sha256").update(String(otp)).digest("hex");
+        const otpDoc = await otpModel.findOne({
+            email,
+            otpHash
+        });
+
+        if (!otpDoc) {
+            return res.status(400).json({
+                message: "Invalid OTP"
+            });
+        }
+
+        const user = await userModel.findByIdAndUpdate(
+            otpDoc.user,
+            {
+                verified: true
+            },
+            {
+                returnDocument: "after"
+            }
+        );
+
+        if (!user) {
+            return res.status(404).json({
+                message: "User not found"
+            });
+        }
+
+        await otpModel.deleteMany({
+            user: otpDoc.user
+        });
+
+        return res.status(200).json({
+            message: "Email verified successfully",
+            user: {
+                username: user.username,
+                email: user.email,
+                verified: user.verified
+            }
+        });
+    } catch (err) {
+        console.error("Verify email error:", err.message);
         return res.status(500).json({
             message: "Internal server error"
         });
